@@ -231,40 +231,10 @@ if st.session_state.guias_db:
     df.index.name = "Número de Guía (AWB)"
     df_tabla = df.reset_index()
 
-    estados_str = df_tabla["Estado"].astype(str)
-    total_guias = len(df_tabla)
-    entregados = int(estados_str.str.contains("entregado", case=False, na=False).sum())
-    en_transito = int(estados_str.str.contains("tránsito|transito", case=False, na=False).sum())
-    recibidos = int(estados_str.str.contains("recibido", case=False, na=False).sum())
-    pendientes_sin_consultar = int(estados_str.str.contains("pendiente|sin consultar", case=False, na=False).sum())
-
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Total de guías", total_guias)
-    m2.metric("Entregados", entregados)
-    m3.metric("En tránsito", en_transito)
-    m4.metric("Recibido", recibidos)
-    m5.metric("Pendientes / Sin consultar", pendientes_sin_consultar)
-
     df_tabla["Piezas_num"] = pd.to_numeric(df_tabla["Piezas"], errors="coerce")
 
-    def estilo_estado(val):
-        texto = str(val).lower()
-        if "entregado" in texto:
-            return "background-color: #dcfce7; color: #166534; font-weight: 700;"
-        if "tránsito" in texto or "transito" in texto:
-            return "background-color: #dbeafe; color: #1e40af; font-weight: 700;"
-        if "recibido" in texto:
-            return "background-color: #fef9c3; color: #854d0e; font-weight: 700;"
-        if "error" in texto or "no encontrado" in texto:
-            return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
-        if "pendiente" in texto or "sin consultar" in texto:
-            return "color: #64748b; font-style: italic;"
-        return ""
-
-    styled_df = df_tabla.style.map(estilo_estado, subset=["Estado"])
-
     st.dataframe(
-        styled_df,
+        df_tabla,
         use_container_width=True,
         hide_index=True,
         column_order=[
@@ -285,16 +255,16 @@ if st.session_state.guias_db:
                 width="medium",
             ),
             "Estado": st.column_config.TextColumn("Estado", width="medium"),
-            "Origen": st.column_config.TextColumn("Origen", width="small"),
-            "Destino": st.column_config.TextColumn("Destino", width="small"),
-            "Vuelos": st.column_config.TextColumn("Vuelo", width="small"),
+            "Origen": st.column_config.TextColumn("Origen", width="medium"),
+            "Destino": st.column_config.TextColumn("Destino", width="medium"),
+            "Vuelos": st.column_config.TextColumn("Vuelo", width="medium"),
             "ETD": st.column_config.TextColumn("Salida (ETD)", width="medium"),
             "ETA": st.column_config.TextColumn("Llegada (ETA)", width="medium"),
             "Piezas_num": st.column_config.NumberColumn(
                 "Piezas",
                 help="Cantidad de piezas reportadas",
                 format="%d",
-                width="small",
+                width="medium",
             ),
             "Última Consulta": st.column_config.TextColumn(
                 "Última Consulta",
