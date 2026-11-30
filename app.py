@@ -260,4 +260,3 @@ if auto_refresh and st.session_state.guias_db:
     for g in list(st.session_state.guias_db.keys()):
         st.session_state.guias_db[g] = consultar_latam_rapido(g)
     st.rerun()
-```[cite: 2, 3]
