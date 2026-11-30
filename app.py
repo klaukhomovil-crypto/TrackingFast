@@ -176,6 +176,33 @@ def consultar_latam_rapido(guia):
         resultado["Estado"] = f"Error: {str(e)[:30]}"
         return resultado
 
+# --- FUNCIÓN PARA RENDERIZAR TABLA CENTRADA Y COMPACTA ---
+def mostrar_tabla_centrada(df):
+    encabezados = [f"<th>{df.index.name}</th>"] + [f"<th>{col}</th>" for col in df.columns]
+    filas_html = []
+    for guia, fila in df.iterrows():
+        celdas = [f"<td>{guia}</td>"] + [f"<td>{val}</td>" for val in fila]
+        filas_html.append(f"<tr>{''.join(celdas)}</tr>")
+
+    tabla_html = f"""
+    <div style="overflow-x: auto; max-width: 1100px; margin: 0 auto;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem; background-color: #161920; color: #f0f2f6;">
+            <thead>
+                <tr style="background-color: #262b36;">
+                    {''.join(f'<th style="padding: 8px 10px; text-align: center; border: 1px solid #343a46; white-space: nowrap;">{h[4:-5]}</th>' for h in encabezados)}
+                </tr>
+            </thead>
+            <tbody>
+                {''.join(
+                    f'<tr>{"".join(f"<td style=\\"padding: 7px 10px; text-align: center; border: 1px solid #2a2f3a; white-space: nowrap;\\">{c[4:-5]}</td>" for c in fila.split("</td>") if c)}</tr>'
+                    for fila in filas_html
+                )}
+            </tbody>
+        </table>
+    </div>
+    """
+    st.markdown(tabla_html, unsafe_allow_html=True)
+
 # --- FASE 2: PANEL DE MONITOREO Y GESTIÓN ---
 st.divider()
 st.subheader("2. Panel de Control y Actualización Automática")
@@ -196,7 +223,7 @@ if actualizar_ahora and st.session_state.guias_db:
 if st.session_state.guias_db:
     df = pd.DataFrame.from_dict(st.session_state.guias_db, orient="index")
     df.index.name = "Número de Guía (AWB)"
-    st.dataframe(df, use_container_width=True)
+    mostrar_tabla_centrada(df)
     
     # --- SECCIÓN DE ELIMINACIÓN INDIVIDUAL ---
     st.write("### 🗑️ Gestión de Guías Registradas")
