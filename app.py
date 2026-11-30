@@ -72,6 +72,10 @@ if boton_agregar:
         st.error("❌ Formato incorrecto. Ejemplo válido: 045-56598360")
 
 # --- FUNCIONES DE EXTRACCIÓN RÁPIDA ---
+AEROPUERTOS = ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]
+PATRON_FECHA = r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}'
+PATRON_VUELO = r'^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$'
+
 def _hora_actual_lima():
     try:
         zona_horaria = ZoneInfo("America/Lima")
@@ -79,7 +83,12 @@ def _hora_actual_lima():
     except Exception:
         return datetime.now().strftime("%H:%M:%S")
 
-def _consultar_en_pagina(page, guia):
+def _tiene_datos_utiles(texto):
+    tiene_aeropuerto = any(re.search(rf'\b{ap}\b', texto) for ap in AEROPUERTOS)
+    tiene_fecha = bool(re.search(PATRON_FECHA, texto))
+    return tiene_aeropuerto or tiene_fecha
+
+def _consultar_en_pagina(page, guia, primera_vez=False):
     prefijo, correlativo = guia.split("-")
     url = "https://www.latamcargo.com/es/trackshipment"
     hora_consulta = _hora_actual_lima()
@@ -96,23 +105,42 @@ def _consultar_en_pagina(page, guia):
     }
 
     try:
-        page.goto(url, wait_until="domcontentloaded", timeout=20000)
-        page.wait_for_timeout(1000)
+        if primera_vez:
+            page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_timeout(1200)
+        else:
+            page.wait_for_timeout(400)
 
-        try:
-            inputs = page.locator('input')
-            if inputs.count() >= 2:
-                inputs.nth(0).fill(prefijo)
-                inputs.nth(1).fill(correlativo)
-        except Exception:
-            pass
+        inputs = page.locator('input')
+        if inputs.count() >= 2:
+            inputs.nth(0).click()
+            inputs.nth(0).fill("")
+            inputs.nth(0).fill(prefijo)
+
+            inputs.nth(1).click()
+            inputs.nth(1).fill("")
+            inputs.nth(1).fill(correlativo)
 
         try:
             page.click('button:has-text("Buscar"), button[type="submit"]', timeout=4000)
         except Exception:
             page.keyboard.press("Enter")
 
-        page.wait_for_timeout(2800)
+        # Espera dinámica hasta 6.5s si aún no aparecen datos clave
+        max_espera_ms = 6500
+        intervalo_ms = 350
+        acumulado_ms = 0
+        texto_completo = ""
+
+        while acumulado_ms < max_espera_ms:
+            page.wait_for_timeout(intervalo_ms)
+            acumulado_ms += intervalo_ms
+            texto_completo = page.inner_text("body")
+            if acumulado_ms >= 2200 and _tiene_datos_utiles(texto_completo):
+                # Breve pausa extra para asegurar render completo
+                page.wait_for_timeout(400)
+                texto_completo = page.inner_text("body")
+                break
 
         datos_tabla = page.evaluate("""() => {
             const rows = document.querySelectorAll('tr, .row, .table-row');
@@ -127,8 +155,6 @@ def _consultar_en_pagina(page, guia):
             return results;
         }""")
 
-        texto_completo = page.inner_text("body")
-
         if "Entregado" in texto_completo or "Delivered" in texto_completo:
             resultado["Estado"] = "✅ Entregado"
         elif "En tránsito" in texto_completo or "Transit" in texto_completo:
@@ -140,16 +166,16 @@ def _consultar_en_pagina(page, guia):
 
         for fila in datos_tabla:
             for item in fila:
-                if item in ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]:
+                if item in AEROPUERTOS:
                     if resultado["Origen"] == "N/D":
                         resultado["Origen"] = item
                     elif resultado["Destino"] == "N/D" and item != resultado["Origen"]:
                         resultado["Destino"] = item
 
-                elif re.match(r'^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$', item, re.IGNORECASE):
+                elif re.match(PATRON_VUELO, item, re.IGNORECASE):
                     resultado["Vuelos"] = item.upper()
 
-                elif re.search(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', item):
+                elif re.search(PATRON_FECHA, item):
                     if resultado["ETD"] == "N/D":
                         resultado["ETD"] = item
                     elif resultado["ETA"] == "N/D":
@@ -159,7 +185,7 @@ def _consultar_en_pagina(page, guia):
                     resultado["Piezas"] = item
 
         if resultado["ETD"] == "N/D":
-            fechas_encontradas = re.findall(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', texto_completo)
+            fechas_encontradas = re.findall(PATRON_FECHA, texto_completo)
             if len(fechas_encontradas) >= 1:
                 resultado["ETD"] = fechas_encontradas[0]
             if len(fechas_encontradas) >= 2:
@@ -185,8 +211,8 @@ def consultar_lote_latam(guias):
             context = browser.new_context()
             page = context.new_page()
 
-            for g in guias:
-                resultados[g] = _consultar_en_pagina(page, g)
+            for idx, g in enumerate(guias):
+                resultados[g] = _consultar_en_pagina(page, g, primera_vez=(idx == 0))
 
             context.close()
             browser.close()
