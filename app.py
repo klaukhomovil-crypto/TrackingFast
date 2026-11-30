@@ -71,16 +71,18 @@ if boton_agregar:
     else:
         st.error("❌ Formato incorrecto. Ejemplo válido: 045-56598360")
 
-# --- FUNCIÓN DE EXTRACCIÓN PRECISA ---
-def consultar_latam_rapido(guia):
-    prefijo, correlativo = guia.split("-")
-    url = "https://www.latamcargo.com/es/trackshipment"
-
+# --- FUNCIONES DE EXTRACCIÓN RÁPIDA ---
+def _hora_actual_lima():
     try:
         zona_horaria = ZoneInfo("America/Lima")
-        hora_consulta = datetime.now(zona_horaria).strftime("%H:%M:%S")
+        return datetime.now(zona_horaria).strftime("%H:%M:%S")
     except Exception:
-        hora_consulta = datetime.now().strftime("%H:%M:%S")
+        return datetime.now().strftime("%H:%M:%S")
+
+def _consultar_en_pagina(page, guia):
+    prefijo, correlativo = guia.split("-")
+    url = "https://www.latamcargo.com/es/trackshipment"
+    hora_consulta = _hora_actual_lima()
 
     resultado = {
         "Estado": "No encontrado",
@@ -94,85 +96,116 @@ def consultar_latam_rapido(guia):
     }
 
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--disable-images", "--disable-gpu", "--no-sandbox"])
-            page = browser.new_page()
+        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        page.wait_for_timeout(1000)
 
-            page.goto(url, timeout=25000)
-            page.wait_for_timeout(1500)
+        try:
+            inputs = page.locator('input')
+            if inputs.count() >= 2:
+                inputs.nth(0).fill(prefijo)
+                inputs.nth(1).fill(correlativo)
+        except Exception:
+            pass
 
-            try:
-                inputs = page.locator('input')
-                if inputs.count() >= 2:
-                    inputs.nth(0).fill(prefijo)
-                    inputs.nth(1).fill(correlativo)
-            except Exception:
-                pass
+        try:
+            page.click('button:has-text("Buscar"), button[type="submit"]', timeout=4000)
+        except Exception:
+            page.keyboard.press("Enter")
 
-            try:
-                page.click('button:has-text("Buscar"), button[type="submit"]')
-            except Exception:
-                page.keyboard.press("Enter")
+        page.wait_for_timeout(2800)
 
-            page.wait_for_timeout(4500)
+        datos_tabla = page.evaluate("""() => {
+            const rows = document.querySelectorAll('tr, .row, .table-row');
+            const results = [];
+            rows.forEach(row => {
+                const cols = row.querySelectorAll('td, th, div');
+                const texts = Array.from(cols).map(c => c.innerText.trim()).filter(t => t.length > 0);
+                if (texts.length >= 3) {
+                    results.push(texts);
+                }
+            });
+            return results;
+        }""")
 
-            datos_tabla = page.evaluate("""() => {
-                const rows = document.querySelectorAll('tr, .row, .table-row');
-                const results = [];
-                rows.forEach(row => {
-                    const cols = row.querySelectorAll('td, th, div');
-                    const texts = Array.from(cols).map(c => c.innerText.trim()).filter(t => t.length > 0);
-                    if (texts.length >= 3) {
-                        results.push(texts);
-                    }
-                });
-                return results;
-            }""")
+        texto_completo = page.inner_text("body")
 
-            texto_completo = page.inner_text("body")
+        if "Entregado" in texto_completo or "Delivered" in texto_completo:
+            resultado["Estado"] = "✅ Entregado"
+        elif "En tránsito" in texto_completo or "Transit" in texto_completo:
+            resultado["Estado"] = "✈️ En tránsito"
+        elif "Recibido" in texto_completo:
+            resultado["Estado"] = "📦 Recibido"
+        else:
+            resultado["Estado"] = "📋 Procesado"
 
-            if "Entregado" in texto_completo or "Delivered" in texto_completo:
-                resultado["Estado"] = "✅ Entregado"
-            elif "En tránsito" in texto_completo or "Transit" in texto_completo:
-                resultado["Estado"] = "✈️ En tránsito"
-            elif "Recibido" in texto_completo:
-                resultado["Estado"] = "📦 Recibido"
-            else:
-                resultado["Estado"] = "📋 Procesado"
+        for fila in datos_tabla:
+            for item in fila:
+                if item in ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]:
+                    if resultado["Origen"] == "N/D":
+                        resultado["Origen"] = item
+                    elif resultado["Destino"] == "N/D" and item != resultado["Origen"]:
+                        resultado["Destino"] = item
 
-            for fila in datos_tabla:
-                for item in fila:
-                    if item in ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]:
-                        if resultado["Origen"] == "N/D":
-                            resultado["Origen"] = item
-                        elif resultado["Destino"] == "N/D" and item != resultado["Origen"]:
-                            resultado["Destino"] = item
+                elif re.match(r'^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$', item, re.IGNORECASE):
+                    resultado["Vuelos"] = item.upper()
 
-                    elif re.match(r'^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$', item, re.IGNORECASE):
-                        resultado["Vuelos"] = item.upper()
+                elif re.search(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', item):
+                    if resultado["ETD"] == "N/D":
+                        resultado["ETD"] = item
+                    elif resultado["ETA"] == "N/D":
+                        resultado["ETA"] = item
 
-                    elif re.search(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', item):
-                        if resultado["ETD"] == "N/D":
-                            resultado["ETD"] = item
-                        elif resultado["ETA"] == "N/D":
-                            resultado["ETA"] = item
+                elif item.isdigit() and 0 < int(item) < 10000 and resultado["Piezas"] == "N/D":
+                    resultado["Piezas"] = item
 
-                    elif item.isdigit() and 0 < int(item) < 10000 and resultado["Piezas"] == "N/D":
-                        resultado["Piezas"] = item
+        if resultado["ETD"] == "N/D":
+            fechas_encontradas = re.findall(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', texto_completo)
+            if len(fechas_encontradas) >= 1:
+                resultado["ETD"] = fechas_encontradas[0]
+            if len(fechas_encontradas) >= 2:
+                resultado["ETA"] = fechas_encontradas[1]
 
-            if resultado["ETD"] == "N/D":
-                fechas_encontradas = re.findall(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', texto_completo)
-                if len(fechas_encontradas) >= 1:
-                    resultado["ETD"] = fechas_encontradas[0]
-                if len(fechas_encontradas) >= 2:
-                    resultado["ETA"] = fechas_encontradas[1]
-
-            browser.close()
-            return resultado
+        return resultado
 
     except Exception as e:
         resultado["Estado"] = f"Error: {str(e)[:30]}"
         return resultado
+
+def consultar_lote_latam(guias):
+    resultados = {}
+    if not guias:
+        return resultados
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                headless=True,
+                args=["--disable-images", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage"]
+            )
+            context = browser.new_context()
+            page = context.new_page()
+
+            for g in guias:
+                resultados[g] = _consultar_en_pagina(page, g)
+
+            context.close()
+            browser.close()
+    except Exception as e:
+        hora_error = _hora_actual_lima()
+        for g in guias:
+            if g not in resultados:
+                resultados[g] = {
+                    "Estado": f"Error: {str(e)[:30]}",
+                    "Origen": "N/D",
+                    "Destino": "N/D",
+                    "Vuelos": "N/D",
+                    "ETD": "N/D",
+                    "ETA": "N/D",
+                    "Piezas": "N/D",
+                    "Última Consulta": hora_error
+                }
+
+    return resultados
 
 # --- FASE 2: PANEL DE MONITOREO Y GESTIÓN ---
 st.divider()
@@ -186,8 +219,10 @@ with col_btn1:
 
 if actualizar_ahora and st.session_state.guias_db:
     with st.spinner("Actualizando datos en tiempo real..."):
-        for g in list(st.session_state.guias_db.keys()):
-            st.session_state.guias_db[g] = consultar_latam_rapido(g)
+        guias_a_consultar = list(st.session_state.guias_db.keys())
+        nuevos_datos = consultar_lote_latam(guias_a_consultar)
+        for g, datos in nuevos_datos.items():
+            st.session_state.guias_db[g] = datos
     st.success("¡Datos actualizados!")
     st.rerun()
 
@@ -264,7 +299,7 @@ if st.session_state.guias_db:
             "Última Consulta": st.column_config.TextColumn(
                 "Última Consulta",
                 help="Hora local de la última revisión",
-                width="small",
+                width="medium",
             ),
         },
     )
@@ -286,6 +321,8 @@ else:
 
 if auto_refresh and st.session_state.guias_db:
     time.sleep(60)
-    for g in list(st.session_state.guias_db.keys()):
-        st.session_state.guias_db[g] = consultar_latam_rapido(g)
+    guias_a_consultar = list(st.session_state.guias_db.keys())
+    nuevos_datos = consultar_lote_latam(guias_a_consultar)
+    for g, datos in nuevos_datos.items():
+        st.session_state.guias_db[g] = datos
     st.rerun()
