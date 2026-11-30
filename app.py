@@ -71,7 +71,7 @@ if boton_agregar:
     else:
         st.error("❌ Formato incorrecto. Ejemplo válido: 045-56598360")
 
-# --- FUNCIONES DE EXTRACCIÓN RÁPIDA ---
+# --- FUNCIONES DE EXTRACCIÓN ESTABLE ---
 AEROPUERTOS = ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]
 PATRON_FECHA = r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}'
 PATRON_VUELO = r'^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$'
@@ -90,7 +90,16 @@ def _resultado_cargado(texto, guia, correlativo):
     tiene_estado = any(k in texto for k in ["Entregado", "Delivered", "En tránsito", "Transit", "Recibido", "Procesado"])
     return (tiene_guia and (tiene_aeropuerto or tiene_fecha or tiene_estado)) or (tiene_aeropuerto and tiene_fecha)
 
-def _consultar_en_pagina(page, guia):
+def _es_resultado_incompleto(res):
+    return (
+        res.get("Origen") == "N/D"
+        and res.get("Destino") == "N/D"
+        and res.get("Vuelos") == "N/D"
+        and res.get("ETD") == "N/D"
+        and res.get("ETA") == "N/D"
+    )
+
+def _intentar_extraccion_en_pagina(page, guia, max_espera_ms=11000):
     prefijo, correlativo = guia.split("-")
     url = "https://www.latamcargo.com/es/trackshipment"
     hora_consulta = _hora_actual_lima()
@@ -107,22 +116,22 @@ def _consultar_en_pagina(page, guia):
     }
 
     try:
-        page.goto(url, wait_until="domcontentloaded", timeout=20000)
-        page.wait_for_timeout(900)
+        page.goto(url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(1200)
 
         inputs = page.locator('input')
         if inputs.count() >= 2:
             inputs.nth(0).fill(prefijo)
             inputs.nth(1).fill(correlativo)
 
+        page.wait_for_timeout(400)
+
         try:
-            page.click('button:has-text("Buscar"), button[type="submit"]', timeout=4000)
+            page.click('button:has-text("Buscar"), button[type="submit"]', timeout=5000)
         except Exception:
             page.keyboard.press("Enter")
 
-        # Espera dinámica hasta 7s verificando que aparezcan datos de la guía consultada
-        max_espera_ms = 7000
-        intervalo_ms = 350
+        intervalo_ms = 400
         acumulado_ms = 0
         texto_completo = ""
 
@@ -130,8 +139,8 @@ def _consultar_en_pagina(page, guia):
             page.wait_for_timeout(intervalo_ms)
             acumulado_ms += intervalo_ms
             texto_completo = page.inner_text("body")
-            if acumulado_ms >= 2000 and _resultado_cargado(texto_completo, guia, correlativo):
-                page.wait_for_timeout(350)
+            if acumulado_ms >= 2600 and _resultado_cargado(texto_completo, guia, correlativo):
+                page.wait_for_timeout(500)
                 texto_completo = page.inner_text("body")
                 break
 
@@ -190,6 +199,15 @@ def _consultar_en_pagina(page, guia):
         resultado["Estado"] = f"Error: {str(e)[:30]}"
         return resultado
 
+def _consultar_en_pagina(page, guia):
+    res = _intentar_extraccion_en_pagina(page, guia, max_espera_ms=11000)
+    if _es_resultado_incompleto(res):
+        page.wait_for_timeout(1200)
+        res_reintento = _intentar_extraccion_en_pagina(page, guia, max_espera_ms=13000)
+        if not _es_resultado_incompleto(res_reintento):
+            return res_reintento
+    return res
+
 def consultar_lote_latam(guias):
     resultados = {}
     if not guias:
@@ -206,6 +224,7 @@ def consultar_lote_latam(guias):
 
             for g in guias:
                 resultados[g] = _consultar_en_pagina(page, g)
+                page.wait_for_timeout(600)
 
             context.close()
             browser.close()
