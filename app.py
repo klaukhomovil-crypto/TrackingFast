@@ -1,3 +1,196 @@
+import re
+import time
+import subprocess
+import sys
+import pandas as pd
+import streamlit as st
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from playwright.sync_api import sync_playwright
+
+st.set_page_config(page_title="Rastreador LATAM Cargo - Oficial", layout="wide")
+
+# --- INSTALACIÓN AUTOMÁTICA DE PLAYWRIGHT PARA STREAMLIT CLOUD ---
+@st.cache_resource
+def instalar_playwright():
+    try:
+        subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=True)
+    except Exception as e:
+        print(f"Error instalando navegador: {e}")
+
+instalar_playwright()
+
+st.title("📦 Sistema de Monitoreo de Carga Aérea - LATAM Cargo")
+st.write("Monitoreo rápido en tiempo real directamente desde el portal oficial de LATAM Cargo.")
+
+if "guias_db" not in st.session_state:
+    st.session_state.guias_db = {}
+
+# Control del estado del campo de texto
+if "input_guia" not in st.session_state:
+    st.session_state.input_guia = ""
+
+# --- FASE 1: INGRESO Y VALIDACIÓN DE GUÍA ---
+st.subheader("1. Ingrese Número de Guía")
+
+col1, col2 = st.columns([3, 1])
+with col1:
+    numero_guia = st.text_input(
+        "Número de Guía (Formato XXX-XXXXXXXX):",
+        value=st.session_state.input_guia,
+        placeholder="XXX-XXXXXXXX",
+        key="widget_guia"
+    )
+
+with col2:
+    st.write(" ")
+    st.write(" ")
+    boton_agregar = st.button("➕ Agregar a Monitoreo")
+
+patron_guia = r"^\d{3}-\d{8}$"
+
+if boton_agregar:
+    guia_limpia = numero_guia.strip()
+    if re.match(patron_guia, guia_limpia):
+        if guia_limpia not in st.session_state.guias_db:
+            st.session_state.guias_db[guia_limpia] = {
+                "Estado": "Pendiente",
+                "Origen": "Pendiente",
+                "Destino": "Pendiente",
+                "Vuelos": "Pendiente",
+                "ETD": "Pendiente",
+                "ETA": "Pendiente",
+                "Piezas": "Pendiente",
+                "Última Consulta": "Sin consultar"
+            }
+            st.session_state.input_guia = ""
+            st.success(f"Guía {guia_limpia} agregada correctamente.")
+            st.rerun()
+        else:
+            st.warning("Esta guía ya está registrada en la lista.")
+    else:
+        st.error("❌ Formato incorrecto. Ejemplo válido: 045-56598360")
+
+# --- FUNCIÓN DE EXTRACCIÓN PRECISA ---
+def consultar_latam_rapido(guia):
+    prefijo, correlativo = guia.split("-")
+    url = "https://www.latamcargo.com/es/trackshipment"
+
+    try:
+        zona_horaria = ZoneInfo("America/Lima")
+        hora_consulta = datetime.now(zona_horaria).strftime("%H:%M:%S")
+    except Exception:
+        hora_consulta = datetime.now().strftime("%H:%M:%S")
+
+    resultado = {
+        "Estado": "No encontrado",
+        "Origen": "N/D",
+        "Destino": "N/D",
+        "Vuelos": "N/D",
+        "ETD": "N/D",
+        "ETA": "N/D",
+        "Piezas": "N/D",
+        "Última Consulta": hora_consulta
+    }
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--disable-images", "--disable-gpu", "--no-sandbox"])
+            page = browser.new_page()
+
+            page.goto(url, timeout=25000)
+            page.wait_for_timeout(1500)
+
+            try:
+                inputs = page.locator('input')
+                if inputs.count() >= 2:
+                    inputs.nth(0).fill(prefijo)
+                    inputs.nth(1).fill(correlativo)
+            except Exception:
+                pass
+
+            try:
+                page.click('button:has-text("Buscar"), button[type="submit"]')
+            except Exception:
+                page.keyboard.press("Enter")
+
+            page.wait_for_timeout(4500)
+
+            datos_tabla = page.evaluate("""() => {
+                const rows = document.querySelectorAll('tr, .row, .table-row');
+                const results = [];
+                rows.forEach(row => {
+                    const cols = row.querySelectorAll('td, th, div');
+                    const texts = Array.from(cols).map(c => c.innerText.trim()).filter(t => t.length > 0);
+                    if (texts.length >= 3) {
+                        results.push(texts);
+                    }
+                });
+                return results;
+            }""")
+
+            texto_completo = page.inner_text("body")
+
+            if "Entregado" in texto_completo or "Delivered" in texto_completo:
+                resultado["Estado"] = "✅ Entregado"
+            elif "En tránsito" in texto_completo or "Transit" in texto_completo:
+                resultado["Estado"] = "✈️ En tránsito"
+            elif "Recibido" in texto_completo:
+                resultado["Estado"] = "📦 Recibido"
+            else:
+                resultado["Estado"] = "📋 Procesado"
+
+            for fila in datos_tabla:
+                for item in fila:
+                    if item in ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]:
+                        if resultado["Origen"] == "N/D":
+                            resultado["Origen"] = item
+                        elif resultado["Destino"] == "N/D" and item != resultado["Origen"]:
+                            resultado["Destino"] = item
+
+                    elif re.match(r'^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$', item, re.IGNORECASE):
+                        resultado["Vuelos"] = item.upper()
+
+                    elif re.search(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', item):
+                        if resultado["ETD"] == "N/D":
+                            resultado["ETD"] = item
+                        elif resultado["ETA"] == "N/D":
+                            resultado["ETA"] = item
+
+                    elif item.isdigit() and 0 < int(item) < 10000 and resultado["Piezas"] == "N/D":
+                        resultado["Piezas"] = item
+
+            if resultado["ETD"] == "N/D":
+                fechas_encontradas = re.findall(r'\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}', texto_completo)
+                if len(fechas_encontradas) >= 1:
+                    resultado["ETD"] = fechas_encontradas[0]
+                if len(fechas_encontradas) >= 2:
+                    resultado["ETA"] = fechas_encontradas[1]
+
+            browser.close()
+            return resultado
+
+    except Exception as e:
+        resultado["Estado"] = f"Error: {str(e)[:30]}"
+        return resultado
+
+# --- FASE 2: PANEL DE MONITOREO Y GESTIÓN ---
+st.divider()
+st.subheader("2. Panel de Control y Actualización Automática")
+
+auto_refresh = st.checkbox("🔄 Activar actualización automática cada 1 minuto", value=False)
+
+col_btn1, col_btn2 = st.columns([1, 4])
+with col_btn1:
+    actualizar_ahora = st.button("🔄 Consultar Ahora")
+
+if actualizar_ahora and st.session_state.guias_db:
+    with st.spinner("Actualizando datos en tiempo real..."):
+        for g in list(st.session_state.guias_db.keys()):
+            st.session_state.guias_db[g] = consultar_latam_rapido(g)
+    st.success("¡Datos actualizados!")
+    st.rerun()
+
 if st.session_state.guias_db:
     st.markdown(
         """
@@ -46,3 +239,25 @@ if st.session_state.guias_db:
             "Última Consulta": st.column_config.TextColumn("Última Consulta"),
         },
     )
+
+    # --- SECCIÓN DE ELIMINACIÓN INDIVIDUAL ---
+    st.write("### 🗑️ Gestión de Guías Registradas")
+    st.write("Selecciona una guía de la lista para retirarla del monitoreo:")
+
+    guias_lista = list(st.session_state.guias_db.keys())
+    guia_a_borrar = st.selectbox("Elegir Guía a Eliminar:", options=guias_lista)
+
+    if st.button("❌ Eliminar Guía Seleccionada"):
+        if guia_a_borrar in st.session_state.guias_db:
+            del st.session_state.guias_db[guia_a_borrar]
+            st.success(f"La guía {guia_a_borrar} fue eliminada del panel.")
+            st.rerun()
+else:
+    st.info("Agrega guías arriba para comenzar el monitoreo.")
+
+if auto_refresh and st.session_state.guias_db:
+    time.sleep(60)
+    for g in list(st.session_state.guias_db.keys()):
+        st.session_state.guias_db[g] = consultar_latam_rapido(g)
+    st.rerun()
+```[cite: 2, 3]
