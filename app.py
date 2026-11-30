@@ -1,4 +1,3 @@
-import html
 import re
 import time
 import subprocess
@@ -177,37 +176,6 @@ def consultar_latam_rapido(guia):
         resultado["Estado"] = f"Error: {str(e)[:30]}"
         return resultado
 
-# --- FUNCIÓN PARA RENDERIZAR TABLA CENTRADA Y COMPACTA ---
-def mostrar_tabla_centrada(df):
-    columnas = [df.index.name or "AWB"] + list(df.columns)
-    ths = "".join(
-        f'<th style="padding: 7px 8px; text-align: center; border: 1px solid #343a46;">{html.escape(str(col))}</th>'
-        for col in columnas
-    )
-
-    filas_html = []
-    for guia, fila in df.iterrows():
-        valores = [guia] + list(fila)
-        tds = "".join(
-            f'<td style="padding: 6px 8px; text-align: center; border: 1px solid #2a2f3a;">{html.escape(str(val))}</td>'
-            for val in valores
-        )
-        filas_html.append(f"<tr>{tds}</tr>")
-
-    tbody = "".join(filas_html)
-
-    tabla_html = f"""
-    <div style="overflow-x: auto; max-width: 980px; margin: 0 auto;">
-        <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem; background-color: #161920; color: #f0f2f6;">
-            <thead>
-                <tr style="background-color: #262b36;">{ths}</tr>
-            </thead>
-            <tbody>{tbody}</tbody>
-        </table>
-    </div>
-    """
-    st.markdown(tabla_html, unsafe_allow_html=True)
-
 # --- FASE 2: PANEL DE MONITOREO Y GESTIÓN ---
 st.divider()
 st.subheader("2. Panel de Control y Actualización Automática")
@@ -228,7 +196,7 @@ if actualizar_ahora and st.session_state.guias_db:
 if st.session_state.guias_db:
     df = pd.DataFrame.from_dict(st.session_state.guias_db, orient="index")
     df.index.name = "Número de Guía (AWB)"
-    mostrar_tabla_centrada(df)
+    st.dataframe(df, use_container_width=True)
     
     # --- SECCIÓN DE ELIMINACIÓN INDIVIDUAL ---
     st.write("### 🗑️ Gestión de Guías Registradas")
