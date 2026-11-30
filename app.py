@@ -83,12 +83,14 @@ def _hora_actual_lima():
     except Exception:
         return datetime.now().strftime("%H:%M:%S")
 
-def _tiene_datos_utiles(texto):
+def _resultado_cargado(texto, guia, correlativo):
+    tiene_guia = (guia in texto) or (correlativo in texto)
     tiene_aeropuerto = any(re.search(rf'\b{ap}\b', texto) for ap in AEROPUERTOS)
     tiene_fecha = bool(re.search(PATRON_FECHA, texto))
-    return tiene_aeropuerto or tiene_fecha
+    tiene_estado = any(k in texto for k in ["Entregado", "Delivered", "En tránsito", "Transit", "Recibido", "Procesado"])
+    return (tiene_guia and (tiene_aeropuerto or tiene_fecha or tiene_estado)) or (tiene_aeropuerto and tiene_fecha)
 
-def _consultar_en_pagina(page, guia, primera_vez=False):
+def _consultar_en_pagina(page, guia):
     prefijo, correlativo = guia.split("-")
     url = "https://www.latamcargo.com/es/trackshipment"
     hora_consulta = _hora_actual_lima()
@@ -105,20 +107,12 @@ def _consultar_en_pagina(page, guia, primera_vez=False):
     }
 
     try:
-        if primera_vez:
-            page.goto(url, wait_until="domcontentloaded", timeout=20000)
-            page.wait_for_timeout(1200)
-        else:
-            page.wait_for_timeout(400)
+        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        page.wait_for_timeout(900)
 
         inputs = page.locator('input')
         if inputs.count() >= 2:
-            inputs.nth(0).click()
-            inputs.nth(0).fill("")
             inputs.nth(0).fill(prefijo)
-
-            inputs.nth(1).click()
-            inputs.nth(1).fill("")
             inputs.nth(1).fill(correlativo)
 
         try:
@@ -126,8 +120,8 @@ def _consultar_en_pagina(page, guia, primera_vez=False):
         except Exception:
             page.keyboard.press("Enter")
 
-        # Espera dinámica hasta 6.5s si aún no aparecen datos clave
-        max_espera_ms = 6500
+        # Espera dinámica hasta 7s verificando que aparezcan datos de la guía consultada
+        max_espera_ms = 7000
         intervalo_ms = 350
         acumulado_ms = 0
         texto_completo = ""
@@ -136,9 +130,8 @@ def _consultar_en_pagina(page, guia, primera_vez=False):
             page.wait_for_timeout(intervalo_ms)
             acumulado_ms += intervalo_ms
             texto_completo = page.inner_text("body")
-            if acumulado_ms >= 2200 and _tiene_datos_utiles(texto_completo):
-                # Breve pausa extra para asegurar render completo
-                page.wait_for_timeout(400)
+            if acumulado_ms >= 2000 and _resultado_cargado(texto_completo, guia, correlativo):
+                page.wait_for_timeout(350)
                 texto_completo = page.inner_text("body")
                 break
 
@@ -211,8 +204,8 @@ def consultar_lote_latam(guias):
             context = browser.new_context()
             page = context.new_page()
 
-            for idx, g in enumerate(guias):
-                resultados[g] = _consultar_en_pagina(page, g, primera_vez=(idx == 0))
+            for g in guias:
+                resultados[g] = _consultar_en_pagina(page, g)
 
             context.close()
             browser.close()
