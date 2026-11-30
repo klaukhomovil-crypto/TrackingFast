@@ -251,10 +251,3 @@ if auto_refresh and st.session_state.guias_db:
     for g in list(st.session_state.guias_db.keys()):
         st.session_state.guias_db[g] = consultar_latam_rapido(g)
     st.rerun()
-```[cite: 3]
-
-### Pasos rápidos para aplicarlo
-* Copia todo el código de arriba y pégalo reemplazando por completo tu `app.py` en el repositorio `trackingfast`.
-* Guarda los cambios en GitHub y espera unos segundos a que Streamlit Cloud reinicie la app.
-
-¿Ya cargó bien la página en Streamlit Cloud con este archivo completo?
