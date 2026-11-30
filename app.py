@@ -192,19 +192,6 @@ if actualizar_ahora and st.session_state.guias_db:
     st.rerun()
 
 if st.session_state.guias_db:
-    st.markdown(
-        """
-        <style>
-        [data-testid="stDataFrame"] [role="columnheader"] > div,
-        [data-testid="stDataFrame"] [role="gridcell"] > div {
-            justify-content: center !important;
-            text-align: center !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
     df = pd.DataFrame.from_dict(st.session_state.guias_db, orient="index")
     df.index.name = "Número de Guía (AWB)"
     df_tabla = df.reset_index()
