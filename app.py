@@ -2,6 +2,7 @@ import re
 import time
 import subprocess
 import sys
+import html
 import pandas as pd
 import streamlit as st
 from datetime import datetime
@@ -26,7 +27,6 @@ st.write("Monitoreo rápido en tiempo real directamente desde el portal oficial 
 if "guias_db" not in st.session_state:
     st.session_state.guias_db = {}
 
-# Control del estado del campo de texto
 if "input_guia" not in st.session_state:
     st.session_state.input_guia = ""
 
@@ -207,6 +207,21 @@ def consultar_lote_latam(guias):
 
     return resultados
 
+def _badge_estado(valor):
+    texto_esc = html.escape(str(valor))
+    low = str(valor).lower()
+    if "entregado" in low:
+        estilo = "background:#dcfce7;color:#166534;border:1px solid #86efac;"
+    elif "tránsito" in low or "transito" in low:
+        estilo = "background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;"
+    elif "recibido" in low:
+        estilo = "background:#fef9c3;color:#854d0e;border:1px solid #fde047;"
+    elif "error" in low or "no encontrado" in low:
+        estilo = "background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;"
+    else:
+        estilo = "background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;"
+    return f'<span style="display:inline-block;padding:3px 9px;border-radius:12px;font-size:12px;font-weight:600;{estilo}">{texto_esc}</span>'
+
 # --- FASE 2: PANEL DE MONITOREO Y GESTIÓN ---
 st.divider()
 st.subheader("2. Panel de Control y Actualización Automática")
@@ -227,52 +242,60 @@ if actualizar_ahora and st.session_state.guias_db:
     st.rerun()
 
 if st.session_state.guias_db:
-    df = pd.DataFrame.from_dict(st.session_state.guias_db, orient="index")
-    df.index.name = "Número de Guía (AWB)"
-    df_tabla = df.reset_index()
+    filas_html = []
+    for guia, info in st.session_state.guias_db.items():
+        piezas_raw = str(info.get("Piezas", "Pendiente")).strip()
+        piezas_txt = piezas_raw if piezas_raw.isdigit() else "—"
 
-    df_tabla["Piezas_num"] = pd.to_numeric(df_tabla["Piezas"], errors="coerce")
+        celdas = [
+            f"<td><strong>{html.escape(guia)}</strong></td>",
+            f"<td>{_badge_estado(info.get('Estado', 'Pendiente'))}</td>",
+            f"<td>{html.escape(str(info.get('Origen', 'Pendiente')))}</td>",
+            f"<td>{html.escape(str(info.get('Destino', 'Pendiente')))}</td>",
+            f"<td>{html.escape(str(info.get('Vuelos', 'Pendiente')))}</td>",
+            f"<td>{html.escape(str(info.get('ETD', 'Pendiente')))}</td>",
+            f"<td>{html.escape(str(info.get('ETA', 'Pendiente')))}</td>",
+            f"<td>{html.escape(piezas_txt)}</td>",
+            f"<td>{html.escape(str(info.get('Última Consulta', 'Sin consultar')))}</td>",
+        ]
+        filas_html.append(f"<tr>{''.join(celdas)}</tr>")
 
-    st.dataframe(
-        df_tabla,
-        use_container_width=True,
-        hide_index=True,
-        column_order=[
-            "Número de Guía (AWB)",
-            "Estado",
-            "Origen",
-            "Destino",
-            "Vuelos",
-            "ETD",
-            "ETA",
-            "Piezas_num",
-            "Última Consulta",
-        ],
-        column_config={
-            "Número de Guía (AWB)": st.column_config.TextColumn(
-                "Guía AWB",
-                help="Código de guía aérea (XXX-XXXXXXXX)",
-                width="medium",
-            ),
-            "Estado": st.column_config.TextColumn("Estado", width="medium"),
-            "Origen": st.column_config.TextColumn("Origen", width="small"),
-            "Destino": st.column_config.TextColumn("Destino", width="small"),
-            "Vuelos": st.column_config.TextColumn("Vuelo", width="small"),
-            "ETD": st.column_config.TextColumn("Salida (ETD)", width="medium"),
-            "ETA": st.column_config.TextColumn("Llegada (ETA)", width="medium"),
-            "Piezas_num": st.column_config.NumberColumn(
-                "Piezas",
-                help="Cantidad de piezas reportadas",
-                format="%d",
-                width="small",
-            ),
-            "Última Consulta": st.column_config.TextColumn(
-                "Última Consulta",
-                help="Hora local de la última revisión",
-                width="small",
-            ),
-        },
-    )
+    encabezados = [
+        "Guía AWB", "Estado", "Origen", "Destino", "Vuelo",
+        "Salida (ETD)", "Llegada (ETA)", "Piezas", "Última Consulta"
+    ]
+    ths_html = "".join(f"<th>{html.escape(col)}</th>" for col in encabezados)
+
+    tabla_html = f"""
+    <div style="width:100%;overflow-x:auto;margin-top:8px;margin-bottom:14px;">
+        <table style="margin:0 auto;border-collapse:collapse;font-family:sans-serif;font-size:13px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+            <thead>
+                <tr style="background:#f8fafc;color:#1e293b;border-bottom:2px solid #cbd5e1;">
+                    {ths_html}
+                </tr>
+            </thead>
+            <tbody>
+                {''.join(filas_html)}
+            </tbody>
+        </table>
+    </div>
+    <style>
+        table th, table td {{
+            text-align: center !important;
+            padding: 8px 10px !important;
+            border-bottom: 1px solid #e2e8f0 !important;
+            white-space: nowrap !important;
+            vertical-align: middle !important;
+        }}
+        tbody tr:nth-child(even) {{
+            background-color: #fcfcfd;
+        }}
+        tbody tr:hover {{
+            background-color: #f1f5f9;
+        }}
+    </style>
+    """
+    st.markdown(tabla_html, unsafe_allow_html=True)
 
     # --- SECCIÓN DE ELIMINACIÓN INDIVIDUAL ---
     st.write("### 🗑️ Gestión de Guías Registradas")
