@@ -32,6 +32,14 @@ instalar_playwright()
 CAMPOS_MONITOREADOS = ["Estado", "Origen", "Destino", "Vuelos", "ETD", "ETA", "Piezas"]
 
 
+def _hora_actual_lima():
+    try:
+        zona_horaria = ZoneInfo("America/Lima")
+        return datetime.now(zona_horaria).strftime("%H:%M:%S")
+    except Exception:
+        return datetime.now().strftime("%H:%M:%S")
+
+
 def _obtener_credenciales_telegram():
     try:
         secrets = st.secrets
@@ -129,6 +137,14 @@ def procesar_actualizacion_con_alertas(
         }
 
 
+# --- ESTADO INICIAL ---
+if "guias_db" not in st.session_state:
+    st.session_state.guias_db = {}
+if "input_guia" not in st.session_state:
+    st.session_state.input_guia = ""
+if "historial_alertas" not in st.session_state:
+    st.session_state.historial_alertas = []
+
 # --- BARRA LATERAL: CONFIGURACIÓN DE TELEGRAM ---
 token_def, chat_id_def = _obtener_credenciales_telegram()
 
@@ -154,18 +170,44 @@ with st.sidebar:
     else:
         st.caption("Estado: Pendiente de credenciales")
 
+    if st.button("📨 Enviar alerta de prueba"):
+        datos_prueba = {
+            "Origen": "MIA",
+            "Destino": "LIM",
+            "Vuelos": "LA-2481",
+            "Última Consulta": _hora_actual_lima(),
+        }
+        cambios_prueba = {"ETD": ("21-Dec-2026 16:05", "21-Dec-2026 18:30")}
+        ok, info = enviar_alerta_telegram(
+            tg_bot_token,
+            tg_chat_id,
+            "045-57294893",
+            cambios_prueba,
+            datos_prueba,
+        )
+        st.session_state.historial_alertas.insert(
+            0,
+            {
+                "Hora": datos_prueba["Última Consulta"],
+                "Guía": "045-57294893 (PRUEBA)",
+                "Cambio Detectado": "ETD: 21-Dec-2026 16:05 → 21-Dec-2026 18:30",
+                "Estado Telegram": (
+                    f"✅ Enviado (ID {info})"
+                    if ok
+                    else f"❌ Error: {info[:45]}"
+                ),
+            },
+        )
+        if ok:
+            st.success("Alerta de prueba enviada a Telegram.")
+        else:
+            st.error(f"Error al enviar: {info}")
+
 # --- ENCABEZADO Y ESTADO ---
 st.title("📦 Sistema de Monitoreo de Carga Aérea - LATAM Cargo")
 st.write(
     "Monitoreo rápido en tiempo real directamente desde el portal oficial de LATAM Cargo."
 )
-
-if "guias_db" not in st.session_state:
-    st.session_state.guias_db = {}
-if "input_guia" not in st.session_state:
-    st.session_state.input_guia = ""
-if "historial_alertas" not in st.session_state:
-    st.session_state.historial_alertas = []
 
 # --- FASE 1: INGRESO Y VALIDACIÓN DE GUÍA ---
 st.subheader("1. Ingrese Número de Guía")
@@ -212,14 +254,6 @@ if boton_agregar:
 AEROPUERTOS = ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]
 PATRON_FECHA = r"\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}"
 PATRON_VUELO = r"^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$"
-
-
-def _hora_actual_lima():
-    try:
-        zona_horaria = ZoneInfo("America/Lima")
-        return datetime.now(zona_horaria).strftime("%H:%M:%S")
-    except Exception:
-        return datetime.now().strftime("%H:%M:%S")
 
 
 def _resultado_cargado(texto, guia, correlativo):
