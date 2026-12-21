@@ -7,93 +7,90 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 import streamlit as st
 from playwright.sync_api import sync_playwright
-from twilio.rest import Client
 
 st.set_page_config(page_title="Rastreador LATAM Cargo - Oficial", layout="wide")
+
 
 # --- INSTALACIÓN AUTOMÁTICA DE PLAYWRIGHT PARA STREAMLIT CLOUD ---
 @st.cache_resource
 def instalar_playwright():
     try:
-        subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=True)
+        subprocess.run(
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+            check=True,
+        )
     except Exception as e:
         print(f"Error instalando navegador: {e}")
 
+
 instalar_playwright()
 
-# --- CONFIGURACIÓN DE ALERTAS (TWILIO WHATSAPP) ---
+# --- CONFIGURACIÓN DE ALERTAS (TELEGRAM) ---
 CAMPOS_MONITOREADOS = ["Estado", "Origen", "Destino", "Vuelos", "ETD", "ETA", "Piezas"]
 
-def _obtener_credenciales_twilio():
+
+def _obtener_credenciales_telegram():
     try:
         secrets = st.secrets
     except Exception:
         secrets = {}
-    sid = secrets.get("TWILIO_ACCOUNT_SID", os.getenv("TWILIO_ACCOUNT_SID", ""))
-    token = secrets.get("TWILIO_AUTH_TOKEN", os.getenv("TWILIO_AUTH_TOKEN", ""))
-    origen = secrets.get(
-        "TWILIO_WHATSAPP_FROM",
-        os.getenv("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886"),
-    )
-    return sid, token, origen
+    token = secrets.get("TELEGRAM_BOT_TOKEN", os.getenv("TELEGRAM_BOT_TOKEN", ""))
+    chat_id = secrets.get("TELEGRAM_CHAT_ID", os.getenv("TELEGRAM_CHAT_ID", ""))
+    return token, chat_id
 
-def _normalizar_numero_whatsapp(numero: str) -> str:
-    limpio = numero.strip().replace(" ", "")
-    if not limpio:
-        return ""
-    if not limpio.startswith("whatsapp:"):
-        if not limpio.startswith("+"):
-            limpio = f"+{limpio}"
-        limpio = f"whatsapp:{limpio}"
-    return limpio
 
-def enviar_alerta_whatsapp(
-    destino_raw: str,
+def enviar_alerta_telegram(
+    bot_token: str,
+    chat_id: str,
     guia: str,
     cambios: dict,
     datos_actuales: dict,
-    sid: str,
-    token: str,
-    origen_raw: str,
 ):
-    destino = _normalizar_numero_whatsapp(destino_raw)
-    origen = _normalizar_numero_whatsapp(origen_raw)
-    if not (sid and token and destino and origen):
-        return False, "Faltan credenciales o número destino de WhatsApp."
+    token = (bot_token or "").strip()
+    destino = (chat_id or "").strip()
+    if not (token and destino):
+        return False, "Falta Bot Token o Chat ID."
 
     lineas_cambios = [
         f"• {campo}: {anterior} → {nuevo}"
         for campo, (anterior, nuevo) in cambios.items()
     ]
     cuerpo = (
-        f"📦 *Alerta LATAM Cargo - Guía {guia}*\n"
+        f"📦 Alerta LATAM Cargo - Guía {guia}\n"
         f"Se detectaron cambios:\n"
         + "\n".join(lineas_cambios)
         + f"\n\nRuta: {datos_actuales.get('Origen')} → {datos_actuales.get('Destino')}"
         + f"\nVuelo: {datos_actuales.get('Vuelos')} | Hora: {datos_actuales.get('Última Consulta')}"
     )
 
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
-        client = Client(sid, token)
-        msg = client.messages.create(from_=origen, to=destino, body=cuerpo)
-        return True, msg.sid
+        resp = requests.post(
+            url,
+            json={"chat_id": destino, "text": cuerpo},
+            timeout=10,
+        )
+        data = resp.json()
+        if resp.ok and data.get("ok"):
+            return True, str(data["result"]["message_id"])
+        return False, data.get("description", f"HTTP {resp.status_code}")
     except Exception as e:
         return False, str(e)
 
+
 def procesar_actualizacion_con_alertas(
     nuevos_datos: dict,
-    destino_whatsapp: str,
     alertas_activas: bool,
-    sid: str,
-    token: str,
-    origen_whatsapp: str,
+    bot_token: str,
+    chat_id: str,
 ):
     if "ultimo_snapshot_guias" not in st.session_state:
         st.session_state.ultimo_snapshot_guias = {}
-    if "historial_alertas_wa" not in st.session_state:
-        st.session_state.historial_alertas_wa = []
+    if "historial_alertas" not in st.session_state:
+        st.session_state.historial_alertas = []
 
     for guia, datos_nuevos in nuevos_datos.items():
         snapshot_previo = st.session_state.ultimo_snapshot_guias.get(guia)
@@ -107,52 +104,68 @@ def procesar_actualizacion_con_alertas(
                     cambios[campo] = (val_antes, val_ahora)
 
             if cambios and alertas_activas:
-                ok, info = enviar_alerta_whatsapp(
-                    destino_whatsapp, guia, cambios, datos_nuevos, sid, token, origen_whatsapp
+                ok, info = enviar_alerta_telegram(
+                    bot_token, chat_id, guia, cambios, datos_nuevos
                 )
-                st.session_state.historial_alertas_wa.insert(0, {
-                    "Hora": datos_nuevos.get("Última Consulta", ""),
-                    "Guía": guia,
-                    "Cambio Detectado": ", ".join(f"{k}: {v[0]} → {v[1]}" for k, v in cambios.items()),
-                    "Estado WA": f"✅ Enviado ({info[:10]}...)" if ok else f"❌ Error: {info[:45]}",
-                })
+                st.session_state.historial_alertas.insert(
+                    0,
+                    {
+                        "Hora": datos_nuevos.get("Última Consulta", ""),
+                        "Guía": guia,
+                        "Cambio Detectado": ", ".join(
+                            f"{k}: {v[0]} → {v[1]}" for k, v in cambios.items()
+                        ),
+                        "Estado Telegram": (
+                            f"✅ Enviado (ID {info})"
+                            if ok
+                            else f"❌ Error: {info[:45]}"
+                        ),
+                    },
+                )
 
         st.session_state.guias_db[guia] = datos_nuevos
         st.session_state.ultimo_snapshot_guias[guia] = {
             campo: datos_nuevos.get(campo) for campo in CAMPOS_MONITOREADOS
         }
 
-# --- BARRA LATERAL: CONFIGURACIÓN DE WHATSAPP ---
-sid_def, token_def, origen_def = _obtener_credenciales_twilio()
+
+# --- BARRA LATERAL: CONFIGURACIÓN DE TELEGRAM ---
+token_def, chat_id_def = _obtener_credenciales_telegram()
 
 with st.sidebar:
-    st.header("📲 Alertas WhatsApp (Twilio)")
-    alertas_wa = st.checkbox("Enviar alerta al detectar cambios", value=True)
-    numero_wa = st.text_input(
-        "Número destino (con código país)",
-        placeholder="+51987654321",
-        help="Ej. +51... para Perú. En sandbox de Twilio, el destino debe unirse primero.",
+    st.header("📲 Alertas Telegram")
+    alertas_tg = st.checkbox("Enviar alerta al detectar cambios", value=True)
+    tg_chat_id = st.text_input(
+        "Chat ID destino",
+        value=chat_id_def,
+        placeholder="123456789",
+        help="Tu Chat ID personal o el de un grupo (suele empezar con -100...).",
     )
-    with st.expander("Credenciales Twilio (opcional)"):
-        twilio_sid = st.text_input("Account SID", value=sid_def, type="password")
-        twilio_token = st.text_input("Auth Token", value=token_def, type="password")
-        twilio_from = st.text_input("WhatsApp From", value=origen_def)
+    tg_bot_token = st.text_input(
+        "Bot Token",
+        value=token_def,
+        type="password",
+        placeholder="123456:ABC-DEF...",
+        help="Token entregado por @BotFather al crear tu bot.",
+    )
 
-    if twilio_sid and twilio_token:
+    if tg_bot_token and tg_chat_id:
         st.caption("Estado: Credenciales cargadas")
     else:
         st.caption("Estado: Pendiente de credenciales")
 
 # --- ENCABEZADO Y ESTADO ---
 st.title("📦 Sistema de Monitoreo de Carga Aérea - LATAM Cargo")
-st.write("Monitoreo rápido en tiempo real directamente desde el portal oficial de LATAM Cargo.")
+st.write(
+    "Monitoreo rápido en tiempo real directamente desde el portal oficial de LATAM Cargo."
+)
 
 if "guias_db" not in st.session_state:
     st.session_state.guias_db = {}
 if "input_guia" not in st.session_state:
     st.session_state.input_guia = ""
-if "historial_alertas_wa" not in st.session_state:
-    st.session_state.historial_alertas_wa = []
+if "historial_alertas" not in st.session_state:
+    st.session_state.historial_alertas = []
 
 # --- FASE 1: INGRESO Y VALIDACIÓN DE GUÍA ---
 st.subheader("1. Ingrese Número de Guía")
@@ -200,6 +213,7 @@ AEROPUERTOS = ["MIA", "LIM", "SCL", "UIO", "BOG", "EZE", "JFK", "VVI", "MDE"]
 PATRON_FECHA = r"\d{1,2}[\-\/][A-Za-z]{3}[\-\/]\d{4}\s\d{2}:\d{2}"
 PATRON_VUELO = r"^[A-Z0-9]{2,3}[\-\s]?\d{3,4}$"
 
+
 def _hora_actual_lima():
     try:
         zona_horaria = ZoneInfo("America/Lima")
@@ -207,17 +221,26 @@ def _hora_actual_lima():
     except Exception:
         return datetime.now().strftime("%H:%M:%S")
 
+
 def _resultado_cargado(texto, guia, correlativo):
     tiene_guia = (guia in texto) or (correlativo in texto)
     tiene_aeropuerto = any(re.search(rf"\b{ap}\b", texto) for ap in AEROPUERTOS)
     tiene_fecha = bool(re.search(PATRON_FECHA, texto))
     tiene_estado = any(
         k in texto
-        for k in ["Entregado", "Delivered", "En tránsito", "Transit", "Recibido", "Procesado"]
+        for k in [
+            "Entregado",
+            "Delivered",
+            "En tránsito",
+            "Transit",
+            "Recibido",
+            "Procesado",
+        ]
     )
-    return (tiene_guia and (tiene_aeropuerto or tiene_fecha or tiene_estado)) or (
-        tiene_aeropuerto and tiene_fecha
-    )
+    return (
+        tiene_guia and (tiene_aeropuerto or tiene_fecha or tiene_estado)
+    ) or (tiene_aeropuerto and tiene_fecha)
+
 
 def _es_resultado_incompleto(res):
     return (
@@ -227,6 +250,7 @@ def _es_resultado_incompleto(res):
         and res.get("ETD") == "N/D"
         and res.get("ETA") == "N/D"
     )
+
 
 def _intentar_extraccion_en_pagina(page, guia, max_espera_ms=11000):
     prefijo, correlativo = guia.split("-")
@@ -268,7 +292,9 @@ def _intentar_extraccion_en_pagina(page, guia, max_espera_ms=11000):
             page.wait_for_timeout(intervalo_ms)
             acumulado_ms += intervalo_ms
             texto_completo = page.inner_text("body")
-            if acumulado_ms >= 2600 and _resultado_cargado(texto_completo, guia, correlativo):
+            if acumulado_ms >= 2600 and _resultado_cargado(
+                texto_completo, guia, correlativo
+            ):
                 page.wait_for_timeout(500)
                 texto_completo = page.inner_text("body")
                 break
@@ -309,7 +335,11 @@ def _intentar_extraccion_en_pagina(page, guia, max_espera_ms=11000):
                         resultado["ETD"] = item
                     elif resultado["ETA"] == "N/D":
                         resultado["ETA"] = item
-                elif item.isdigit() and 0 < int(item) < 10000 and resultado["Piezas"] == "N/D":
+                elif (
+                    item.isdigit()
+                    and 0 < int(item) < 10000
+                    and resultado["Piezas"] == "N/D"
+                ):
                     resultado["Piezas"] = item
 
         if resultado["ETD"] == "N/D":
@@ -325,6 +355,7 @@ def _intentar_extraccion_en_pagina(page, guia, max_espera_ms=11000):
         resultado["Estado"] = f"Error: {str(e)[:30]}"
         return resultado
 
+
 def _consultar_en_pagina(page, guia):
     res = _intentar_extraccion_en_pagina(page, guia, max_espera_ms=11000)
     if _es_resultado_incompleto(res):
@@ -333,6 +364,7 @@ def _consultar_en_pagina(page, guia):
         if not _es_resultado_incompleto(res_reintento):
             return res_reintento
     return res
+
 
 def consultar_lote_latam(guias):
     resultados = {}
@@ -376,11 +408,14 @@ def consultar_lote_latam(guias):
 
     return resultados
 
+
 # --- FASE 2: PANEL DE MONITOREO Y GESTIÓN ---
 st.divider()
 st.subheader("2. Panel de Control y Actualización Automática")
 
-auto_refresh = st.checkbox("🔄 Activar actualización automática cada 1 minuto", value=False)
+auto_refresh = st.checkbox(
+    "🔄 Activar actualización automática cada 1 minuto", value=False
+)
 
 col_btn1, col_btn2 = st.columns([1, 4])
 with col_btn1:
@@ -391,7 +426,7 @@ if actualizar_ahora and st.session_state.guias_db:
         guias_a_consultar = list(st.session_state.guias_db.keys())
         nuevos_datos = consultar_lote_latam(guias_a_consultar)
         procesar_actualizacion_con_alertas(
-            nuevos_datos, numero_wa, alertas_wa, twilio_sid, twilio_token, twilio_from
+            nuevos_datos, alertas_tg, tg_bot_token, tg_chat_id
         )
     st.success("¡Datos actualizados!")
     st.rerun()
@@ -449,12 +484,12 @@ if st.session_state.guias_db:
 else:
     st.info("Agrega guías arriba para comenzar el monitoreo.")
 
-# --- FASE 3: HISTORIAL DE ALERTAS WHATSAPP ---
+# --- FASE 3: HISTORIAL DE ALERTAS TELEGRAM ---
 st.divider()
-st.subheader("3. Historial de Alertas WA")
-if st.session_state.historial_alertas_wa:
+st.subheader("3. Historial de Alertas Telegram")
+if st.session_state.historial_alertas:
     st.dataframe(
-        pd.DataFrame(st.session_state.historial_alertas_wa),
+        pd.DataFrame(st.session_state.historial_alertas),
         use_container_width=True,
         hide_index=True,
     )
@@ -466,6 +501,6 @@ if auto_refresh and st.session_state.guias_db:
     guias_a_consultar = list(st.session_state.guias_db.keys())
     nuevos_datos = consultar_lote_latam(guias_a_consultar)
     procesar_actualizacion_con_alertas(
-        nuevos_datos, numero_wa, alertas_wa, twilio_sid, twilio_token, twilio_from
+        nuevos_datos, alertas_tg, tg_bot_token, tg_chat_id
     )
     st.rerun()
