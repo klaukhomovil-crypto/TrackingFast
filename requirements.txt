@@ -2,4 +2,4 @@ streamlit
 pandas
 playwright
 beautifulsoup4
-twilio
+requests
