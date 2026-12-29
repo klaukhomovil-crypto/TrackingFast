@@ -4,8 +4,10 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from io import BytesIO
 from zoneinfo import ZoneInfo
 
+import matplotlib.pyplot as plt
 import pandas as pd
 import requests
 import streamlit as st
@@ -38,6 +40,76 @@ def _hora_actual_lima():
         return datetime.now(zona_horaria).strftime("%H:%M:%S")
     except Exception:
         return datetime.now().strftime("%H:%M:%S")
+
+
+def _timestamp_archivo_lima():
+    try:
+        return datetime.now(ZoneInfo("America/Lima")).strftime("%Y%m%d_%H%M")
+    except Exception:
+        return datetime.now().strftime("%Y%m%d_%H%M")
+
+
+def generar_excel_bytes(
+    df_guias: pd.DataFrame, df_alertas: pd.DataFrame | None = None
+) -> bytes:
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df_guias.to_excel(writer, sheet_name="Guias", index=False)
+        if df_alertas is not None and not df_alertas.empty:
+            df_alertas.to_excel(writer, sheet_name="Historial_Alertas", index=False)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+def _limpiar_emojis_para_imagen(texto: str) -> str:
+    return re.sub(r"[^\x00-\x7F\u00C0-\u024F\s\-\:\→\(\)\/]", "", texto).strip()
+
+
+def generar_imagen_tabla_bytes(df_tabla: pd.DataFrame, titulo: str) -> bytes:
+    df_img = df_tabla.copy()
+    for col in df_img.columns:
+        df_img[col] = df_img[col].astype(str).apply(_limpiar_emojis_para_imagen)
+
+    filas = df_img.values.tolist()
+    columnas = [_limpiar_emojis_para_imagen(str(c)) for c in df_img.columns]
+
+    n_filas = max(len(filas), 1)
+    alto = min(max(2.2 + n_filas * 0.42, 3.0), 14.0)
+    ancho = max(11.0, len(columnas) * 1.45)
+
+    fig, ax = plt.subplots(figsize=(ancho, alto), dpi=180)
+    ax.axis("off")
+    ax.set_title(
+        _limpiar_emojis_para_imagen(titulo),
+        fontsize=12,
+        fontweight="bold",
+        loc="left",
+        pad=12,
+    )
+
+    tabla = ax.table(
+        cellText=filas if filas else [["Sin datos"] * len(columnas)],
+        colLabels=columnas,
+        loc="center",
+        cellLoc="left",
+    )
+    tabla.auto_set_font_size(False)
+    tabla.set_fontsize(8.5)
+    tabla.scale(1, 1.35)
+
+    for (fila_idx, col_idx), celda in tabla.get_celld().items():
+        celda.set_edgecolor("#D0D7DE")
+        if fila_idx == 0:
+            celda.set_facecolor("#1F2937")
+            celda.set_text_props(color="white", fontweight="bold")
+        elif fila_idx % 2 == 0:
+            celda.set_facecolor("#F6F8FA")
+
+    buffer = BytesIO()
+    plt.savefig(buffer, format="png", bbox_inches="tight", dpi=180)
+    plt.close(fig)
+    buffer.seek(0)
+    return buffer.getvalue()
 
 
 def _obtener_credenciales_telegram():
@@ -474,21 +546,24 @@ if st.session_state.guias_db:
         lambda v: int(str(v).strip()) if str(v).strip().isdigit() else "—"
     )
 
+    orden_columnas = [
+        "Número de Guía (AWB)",
+        "Estado",
+        "Origen",
+        "Destino",
+        "Vuelos",
+        "ETD",
+        "ETA",
+        "Piezas",
+        "Última Consulta",
+    ]
+    df_tabla = df_tabla[orden_columnas]
+
     st.dataframe(
         df_tabla,
         use_container_width=True,
         hide_index=True,
-        column_order=[
-            "Número de Guía (AWB)",
-            "Estado",
-            "Origen",
-            "Destino",
-            "Vuelos",
-            "ETD",
-            "ETA",
-            "Piezas",
-            "Última Consulta",
-        ],
+        column_order=orden_columnas,
         column_config={
             "Número de Guía (AWB)": st.column_config.TextColumn("Guía AWB"),
             "Estado": st.column_config.TextColumn("Estado"),
@@ -501,6 +576,38 @@ if st.session_state.guias_db:
             "Última Consulta": st.column_config.TextColumn("Última Consulta"),
         },
     )
+
+    # --- DESCARGA EN EXCEL (.xlsx) E IMAGEN PARA WHATSAPP (.png) ---
+    df_alertas_excel = (
+        pd.DataFrame(st.session_state.historial_alertas)
+        if st.session_state.historial_alertas
+        else None
+    )
+    excel_bytes = generar_excel_bytes(df_tabla, df_alertas_excel)
+    timestamp_archivo = _timestamp_archivo_lima()
+
+    png_bytes = generar_imagen_tabla_bytes(
+        df_tabla,
+        f"LATAM Cargo - {_hora_actual_lima()}",
+    )
+
+    col_dl1, col_dl2 = st.columns(2)
+    with col_dl1:
+        st.download_button(
+            label="📥 Descargar Excel (.xlsx)",
+            data=excel_bytes,
+            file_name=f"latam_cargo_{timestamp_archivo}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+    with col_dl2:
+        st.download_button(
+            label="🖼️ Descargar Imagen para WhatsApp (.png)",
+            data=png_bytes,
+            file_name=f"latam_cargo_{timestamp_archivo}.png",
+            mime="image/png",
+            use_container_width=True,
+        )
 
     # --- SECCIÓN DE ELIMINACIÓN INDIVIDUAL ---
     st.write("### 🗑️ Gestión de Guías Registradas")
